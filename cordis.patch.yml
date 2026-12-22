@@ -28,7 +28,9 @@
   config:
     includeHarnessIdentity: false
     personaPrefix: ""
-    personaSuffix: Your working directory is {{cwd}}.
+    # 0.3.0 起 {{cwd}} 不再是内置提示词变量，未解析会在模型请求前让整段组装失败；
+    # 工作目录由 working-directory 上下文插件提供，这里留空。
+    personaSuffix: ""
 
 - id: dsh-purge
   inject: [systemPrompt, tools]
