@@ -1,6 +1,8 @@
 /**
- * 对着一份已安装的 dsh 跑补丁兼容性体检：列出 applied / already / skipped / missing_file / na，
- * 并把 skipped 的 pattern 与目标文件里最相近的几行打出来，便于逐条改写。
+ * 对着一份已安装的 dsh 跑补丁兼容性体检：列出 applied / pattern_found / skipped / missing_file / drifted，
+ * 并把 drifted 的 pattern 与目标文件里最相近的几行打出来，便于逐条改写。
+ *
+ * 一个补丁可以映射到多个文件（file 数组 + map 里 allExisting 的数组），体检按「任一文件命中」算。
  *
  * 用法：
  *   node scripts/patch-compat.mjs <aiBase> [--only=13,14,67] [--dump]
@@ -24,26 +26,36 @@ const only = (args.find((a) => a.startsWith("--only=")) || "").slice(7).split(",
 const dump = args.includes("--dump");
 
 const norm = (s) => String(s).replace(/\s+/g, " ").trim();
-const first = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string")[0] : v);
+const toList = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : typeof v === "string" ? [v] : []);
+const patHits = (pat, t) => {
+  if (typeof pat === "string") return t.includes(pat);
+  if (pat instanceof RegExp) return new RegExp(pat.source, pat.flags.replace(/g/g, "")).test(t);
+  return false;
+};
 const map = core.targetFiles(aiBase, process.env.DSH_HOME || path.join(process.env.HOME || "/root", ".dsh"));
 
 const rows = [];
 for (const p of core.ALL_PATCHES) {
   if (only.length && !only.includes(p.id)) continue;
   const keys = Array.isArray(p.file) ? p.file : [p.file];
-  const fp = keys.map((k) => first(map[k])).filter(Boolean)[0];
+  const fps = [...new Set(keys.flatMap((k) => toList(map[k])))].filter((fp) => fp && fs.existsSync(fp));
   const pats = p.replacements ? p.replacements.map((r) => r.pattern) : p.patterns || [];
   const reps = p.replacements ? p.replacements.map((r) => r.replace) : [p.replace];
   const pat0 = typeof pats[0] === "string" ? pats[0] : pats[0]?.source ?? "";
+  const markers = [].concat(p.markers || [], p.marker || []);
   let state = "missing_file";
-  if (fp && fs.existsSync(fp)) {
-    const t = fs.readFileSync(fp, "utf8");
-    const markers = [].concat(p.markers || [], p.marker || []);
-    if (markers.some((m) => t.includes(m))) state = "applied";
-    else if (pats.some((x) => typeof x === "string" && t.includes(x))) state = "pattern_found";
-    else state = "drifted";
+  let hitFile = "";
+  if (fps.length > 0) {
+    const texts = fps.map((fp) => [fp, fs.readFileSync(fp, "utf8")]);
+    const hitMarker = texts.find(([, t]) => markers.some((m) => t.includes(m)));
+    const hitPattern = texts.find(([, t]) => pats.some((x) => patHits(x, t)));
+    if (hitMarker) { state = "applied"; hitFile = hitMarker[0]; }
+    else if (hitPattern) { state = "pattern_found"; hitFile = hitPattern[0]; }
+    else { state = "drifted"; hitFile = fps[0]; }
   }
-  rows.push({ p, fp, pat0, rep0: typeof reps[0] === "string" ? reps[0] : "", state });
+  // optional / softSettle 补丁本来就可能不匹配（迁移清理、平台限定），不算需要改写的 drifted
+  if (state === "drifted" && (p.optional || p.softSettle)) state = "optional";
+  rows.push({ p, fps, fp: hitFile || fps[0] || "", pat0, rep0: typeof reps[0] === "string" ? reps[0] : "", state });
 }
 
 const count = {};
